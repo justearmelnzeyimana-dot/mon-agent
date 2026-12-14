@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://generativelanguage.googleapis.com">
+<meta name="referrer" content="no-referrer">
+<title>Intambwe</title>
+<style>
+:root{--bg:#eef4f2;--card:#fff;--ink:#0d3b3a;--soft:#52706d;--me:#0d5c58;--meink:#fff;--sun:#f2b632;--line:#cfdedb;--bad:#a32d20;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#08201f;--card:#10312f;--ink:#e6f3f0;--soft:#9bbab5;--me:#1b7a72;--line:#24504c;--bad:#ff9d8f;color-scheme:dark}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink);display:flex;flex-direction:column;height:100dvh}
+header{padding:calc(12px + env(safe-area-inset-top)) 16px 12px;font-size:22px;font-weight:800}
+header i{display:inline-block;height:8px;border-radius:4px;background:var(--sun);margin-right:3px;vertical-align:middle}
+main{flex:1;overflow-y:auto;padding:0 14px 14px}
+.msg{max-width:88%;padding:10px 14px;border-radius:18px;margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.user{background:var(--me);color:var(--meink);margin-left:auto;border-bottom-right-radius:4px}
+.model{background:var(--card);border-left:4px solid var(--sun)}
+.err{color:var(--bad);border:1px solid var(--bad)}
+.empty{margin-top:18vh;font-size:24px;font-weight:700;line-height:1.3}
+.empty small{display:block;font-size:15px;font-weight:400;color:var(--soft);margin-top:8px}
+form{display:flex;gap:8px;padding:8px 14px}
+input,select,textarea,button{font:inherit;color:inherit;border-radius:14px;border:1px solid var(--line);background:var(--card);padding:11px 14px}
+textarea{flex:1;resize:none}
+button{font-weight:700}
+.main-btn{background:var(--sun);border-color:var(--sun);color:#1d2b00}
+button:disabled{opacity:.5}
+label{display:block;font-weight:600;margin-top:16px}
+label input,label select,.wide{display:block;width:100%;margin-top:6px}
+p.note{font-size:14px;color:var(--soft);margin-top:8px}
+nav{display:flex;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;border-radius:0;background:none;color:var(--soft)}
+nav button[aria-current]{color:var(--ink);box-shadow:inset 0 3px var(--sun)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><i style="width:8px"></i><i style="width:14px"></i><i style="width:22px"></i> Intambwe</header>
+
+<main id="chat" aria-live="polite"></main>
+<main id="settings" hidden>
+<label>Ton prénom<input id="name" autocomplete="off"></label>
+<label>Clé Gemini<input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<p class="note">La clé reste dans ce navigateur et n'est envoyée qu'à Google.</p>
+<label>Modèle<select id="model">
+<option value="gemini-3.8-flash">Gemini 3.8 Flash (conseillé)</option>
+<option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (plus léger)</option>
+</select></label>
+<button id="save" class="main-btn wide">Enregistrer</button>
+<p class="note" id="status" role="status"></p>
+<button id="clear" class="wide">Effacer la conversation</button>
+<button id="wipe" class="wide">Effacer toutes mes données</button>
+</main>
+
+<form id="form">
+<textarea id="text" rows="1" placeholder="Écris ton objectif…" aria-label="Message"></textarea>
+<button class="main-btn" id="send">Envoyer</button>
+</form>
+<nav>
+<button data-tab="chat" aria-current="page">Chat</button>
+<button data-tab="settings">Réglages</button>
+</nav>
+
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem('itb_' + k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('itb_' + k, JSON.stringify(v)); return true; } catch { return false; } }
+};
+let cfg = store.get('cfg', {name: '', key: '', model: 'gemini-3.8-flash'});
+let history = store.get('chat', []);
+let busy = false;
+
+function bubble(cls, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.textContent = text;
+  $('chat').append(d);
+  $('chat').scrollTop = $('chat').scrollHeight;
+  return d;
+}
+
+function render() {
+  $('chat').textContent = '';
+  if (!history.length) {
+    const e = document.createElement('div');
+    e.className = 'empty';
+    e.textContent = (cfg.name ? cfg.name + ', quel' : 'Quel') + ' est ton prochain pas ?';
+    const s = document.createElement('small');
+    s.textContent = cfg.key ? 'Écris un objectif, on le découpe ensemble.' : "Commence par ajouter ta clé dans Réglages.";
+    e.append(s);
+    $('chat').append(e);
+  }
+  history.forEach(m => bubble(m.role, m.text));
+}
+
+function errorText(status) {
+  if (status === 400 || status === 401 || status === 403) return 'Google refuse la demande. Vérifie ta clé dans Réglages.';
+  if (status === 404) return 'Modèle introuvable. Change de modèle dans Réglages.';
+  if (status === 429) return 'Limite gratuite atteinte. Attends un peu ou choisis Flash-Lite.';
+  if (status >= 500) return 'Gemini est surchargé. Réessaie dans un instant.';
+  return 'Pas de réponse. Vérifie ta connexion internet.';
+}
+
+async function ask() {
+  const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + cfg.model + ':generateContent', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'x-goog-api-key': cfg.key},
+    body: JSON.stringify({
+      systemInstruction: {parts: [{text: "Tu es Intambwe, un agent personnel qui aide à avancer pas à pas. Réponds en français simple et court, sans Markdown. Pour un objectif, propose 3 à 6 étapes numérotées puis demande à l'utilisateur de valider. Ne prétends jamais avoir fait une action réelle. Prénom : " + (cfg.name || 'inconnu')}]},
+      contents: history.slice(-19).map(m => ({role: m.role, parts: [{text: m.text}]}))
+    })
+  });
+  if (!res.ok) throw res.status;
+  const data = await res.json();
+  const text = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim();
+  if (!text) throw 0;
+  return text;
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  if (!text || busy) return;
+  if (!cfg.key) return show('settings');
+  busy = true; $('send').disabled = $('clear').disabled = $('wipe').disabled = true;
+  history.push({role: 'user', text});
+  $('text').value = '';
+  render();
+  const wait = bubble('model', 'Je réfléchis…');
+  try {
+    history.push({role: 'model', text: await ask()});
+    store.set('chat', history);
+    render();
+  } catch (err) {
+    history.pop();
+    $('text').value = text;
+    wait.className = 'msg err';
+    wait.textContent = errorText(err);
+  }
+  busy = false; $('send').disabled = $('clear').disabled = $('wipe').disabled = false;
+};
+
+function show(tab) {
+  $('chat').hidden = tab !== 'chat';
+  $('form').hidden = tab !== 'chat';
+  $('settings').hidden = tab !== 'settings';
+  document.querySelectorAll('nav button').forEach(b =>
+    b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.tab));
+
+function fill() { $('name').value = cfg.name; $('key').value = cfg.key; $('model').value = cfg.model; }
+$('save').onclick = () => {
+  cfg = {name: $('name').value.trim(), key: $('key').value.trim(), model: $('model').value};
+  $('status').textContent = store.set('cfg', cfg) ? 'Réglages enregistrés.' : "Ce navigateur ne permet pas d'enregistrer.";
+  if (!history.length) render();
+};
+
+function confirmTap(button, action) {
+  const label = button.textContent;
+  let armed = false;
+  button.onclick = () => {
+    if (!armed) { armed = true; button.textContent = 'Touche encore pour confirmer'; setTimeout(() => { armed = false; button.textContent = label; }, 3000); return; }
+    armed = false; button.textContent = label; action(); render(); $('status').textContent = 'Effacé.';
+  };
+}
+confirmTap($('clear'), () => { history = []; store.set('chat', history); });
+confirmTap($('wipe'), () => {
+  history = []; cfg = {name: '', key: '', model: 'gemini-3.8-flash'};
+  try { localStorage.removeItem('itb_cfg'); localStorage.removeItem('itb_chat'); } catch {}
+  fill();
+});
+
+fill();
+render();
+</script>
+</body>
+</html>
